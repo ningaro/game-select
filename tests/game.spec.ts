@@ -1,0 +1,252 @@
+import { test, expect } from '@playwright/test'
+
+const titles: Record<string, string> = {
+  '620': 'Portal 2',
+  '413150': 'Stardew Valley',
+  '400': 'Portal',
+  '361420': 'ASTRONEER',
+}
+test.beforeEach(async ({ page }) => {
+  await page.route('https://api.steamcmd.net/v1/info/*', (route) => {
+    const id = route.request().url().split('/').pop()!
+    return route.fulfill({ json: { data: { [id]: { common: { name: titles[id] } } } } })
+  })
+  await page.route('https://shared.fastly.steamstatic.com/**', (route) =>
+    route.fulfill({
+      path: 'public/mystery.webp',
+      contentType: 'image/webp',
+    }),
+  )
+})
+
+test('Ссылки из чата, дубликаты, удаление и повторное открытие', async ({ page }) => {
+  await page.goto('./')
+  const field = page.getByRole('textbox')
+  await page.locator('.primary').click()
+  await expect(field).toBeFocused()
+  await field.fill(
+    'https://store.steampowered.com/app/620/Portal_2/?l=russian https://store.steampowered.com/app/620 https://store.steampowered.com/app/400/ https://example.com/app/123',
+  )
+  await page.getByRole('button', { name: 'Добавить' }).click()
+  await expect(page.locator('ul li')).toHaveCount(2)
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(page.locator('ul li').last()).toContainText('Portal')
+  await expect(page).toHaveURL(/#games=620,400$/)
+  await page.reload()
+  await expect(page.locator('ul li')).toHaveCount(2)
+  await page.getByRole('button', { name: 'Удалить Portal 2' }).click()
+  await expect(page).toHaveURL(/#games=400$/)
+  await page.getByText('Очистить').click()
+  await expect(page.locator('ul li')).toHaveCount(0)
+  expect(new URL(page.url()).hash).toBe('')
+})
+
+for (const mode of ['Лента', 'Колесо', 'Карты']) {
+  for (const once of [false, true]) {
+    test(mode + (once ? ' без повторов' : ' с повторами'), async ({ page }) => {
+      await page.goto('./#games=620,413150')
+      await page.getByRole('button', { name: mode, exact: true }).click()
+      if (mode !== 'Карты') await page.getByRole('slider').press('Home')
+      if (once) await page.getByRole('combobox').selectOption({ label: 'Без повторов' })
+      const draw = page.locator('.primary')
+      await draw.click()
+      await expect(draw).toBeDisabled()
+      await expect(page.locator('.result a')).toBeVisible({ timeout: 8000 })
+      const first = await page.locator('.result a').textContent()
+      expect(['Portal 2', 'Stardew Valley']).toContain(first)
+      await expect(page.locator('.inactive')).toHaveCount(once ? 1 : 0)
+      const shared = page.url()
+      await page.goto('./')
+      await page.goto(shared)
+      await expect(page.getByRole('button', { name: mode, exact: true })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      await expect(page.locator('.result a')).toHaveText(first!)
+      await expect(page.locator('.inactive')).toHaveCount(once ? 1 : 0)
+      await draw.click()
+      await expect(page.locator('.result a')).toBeVisible({ timeout: 8000 })
+      if (once) {
+        await expect(page.locator('.result a')).not.toHaveText(first!)
+        await expect(page.locator('.inactive')).toHaveCount(2)
+        await draw.click()
+        await expect(page.locator('.inactive')).toHaveCount(0)
+        await expect(page.locator('.result a')).toHaveCount(0)
+      } else {
+        await expect(page.locator('.inactive')).toHaveCount(0)
+        await expect(page.locator('ul li')).toHaveCount(2)
+      }
+    })
+  }
+}
+
+test('Сбой API, повторная загрузка, одна игра и сокращение движения', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.route('**/v1/info/400', (route) => route.abort(), { times: 1 })
+  await page.goto('./#games=400,400,abc&winner=999&out=999&mode=unknown')
+  await expect(page.locator('ul li')).toHaveCount(1)
+  await expect(page.locator('.result a')).toHaveCount(0)
+  await page.locator('.retry').click()
+  await expect(page.locator('ul li')).toHaveText('Portal')
+  for (let i = 0; i < 2; i++) {
+    await page.locator('.primary').click()
+    await expect(page.locator('.result a')).toHaveText('Portal')
+  }
+})
+
+test('Телефон, добавление игры, помощь и копирование результата', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-write', 'clipboard-read'])
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.goto('./')
+  await page.locator('.help').click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('button', { name: 'Загрузить пример' })).toHaveCount(0)
+  await page.getByRole('textbox').fill('https://steamdb.info/app/361420/')
+  await page.locator('.add').click()
+  await expect(page.locator('ul li')).toHaveText('ASTRONEER')
+  await page.getByRole('slider').press('Home')
+  await page.locator('.primary').click()
+  await expect(page.locator('.result a')).toBeVisible({ timeout: 8000 })
+  await page.locator('.share button').click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(page.url())
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+})
+
+test('Изменение правила сбрасывает выбывшие игры, а смена анимации сохраняет результат', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 680 })
+  await page.goto('./#games=400,620&rule=once&winner=400')
+  await expect(page.locator('.inactive')).toHaveCount(1)
+  await page.locator('.modes button').last().click()
+  await expect(page.locator('.result a')).toHaveText('Portal')
+  await expect(page.locator('.inactive')).toHaveCount(1)
+  await page.getByRole('combobox').selectOption({ index: 0 })
+  await expect(page.locator('.result a')).toHaveCount(0)
+  await expect(page.locator('.inactive')).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
+})
+
+test('Открытая ссылка не меняется при загрузке названий. Розыгрыш доступен во время загрузки', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  let release!: () => void
+  const pause = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/v1/info/400', async (route) => {
+    await pause
+    await route.fallback()
+  })
+  await page.goto('./#games=400')
+  await page.locator('.primary').click()
+  const url = page.url()
+  await expect(page.locator('.result a')).toHaveAttribute(
+    'href',
+    'https://store.steampowered.com/app/400/',
+  )
+  release()
+  await expect(page.locator('.result a')).toHaveText('Portal')
+  expect(page.url()).toBe(url)
+})
+
+test('SteamDB и Steam используют общий номер игры, посторонние ссылки отбрасываются', async ({
+  page,
+}) => {
+  await page.goto('./')
+  const field = page.getByRole('textbox')
+  await field.fill(
+    [
+      'https://steamdb.info/app/361420/',
+      'https://store.steampowered.com/app/361420/ASTRONEER/',
+      'steamdb.info/app/400/charts/?l=russian#data',
+      'https://steamdb.info.example.org/app/620/',
+      'https://steamdb.info/sub/620/',
+    ].join(' '),
+  )
+  await field.press('Enter')
+  await expect(page).toHaveURL(/#games=361420,400$/)
+  await expect(page.locator('ul li')).toHaveCount(2)
+  await expect(page.getByRole('alert')).toContainText('SteamDB')
+  await expect(page.getByRole('link', { name: 'ASTRONEER' })).toHaveAttribute(
+    'href',
+    'https://store.steampowered.com/app/361420/',
+  )
+  await page.reload()
+  await expect(page.locator('ul li').first()).toContainText('ASTRONEER')
+})
+
+for (const mode of ['Лента', 'Колесо']) {
+  test(mode + ' по умолчанию работает 8,4 секунды', async ({ page }) => {
+    await page.goto('./#games=620,400')
+    await page.getByRole('button', { name: mode, exact: true }).click()
+    const slider = page.getByRole('slider')
+    await expect(slider).toHaveValue('8.4')
+    const draw = page.locator('.primary')
+    await draw.click()
+    const start = Date.now()
+    await expect(slider).toBeDisabled()
+    await expect(page.locator('.result a')).toBeVisible({ timeout: 13000 })
+    expect(Date.now() - start).toBeGreaterThan(8000)
+    await expect(slider).toBeEnabled()
+  })
+}
+
+test('Длительность восстанавливается из ссылки для ленты и колеса и не меняет карты', async ({
+  page,
+}) => {
+  await page.goto('./#games=620&duration=999')
+  const slider = page.getByRole('slider')
+  await expect(slider).toHaveValue('8.4')
+  await slider.press('End')
+  await expect(slider).toHaveValue('15')
+  await slider.press('Home')
+  await slider.press('ArrowRight')
+  await page.getByRole('button', { name: 'Колесо', exact: true }).click()
+  await expect(page).toHaveURL(/duration=1\.1/)
+  await page.reload()
+  await expect(slider).toHaveValue('1.1')
+  await page.getByRole('button', { name: 'Карты', exact: true }).click()
+  await expect(slider).toHaveCount(0)
+  const draw = page.locator('.primary')
+  await draw.click()
+  const start = Date.now()
+  await expect(page.locator('.result a')).toBeVisible()
+  expect(Date.now() - start).toBeGreaterThan(2500)
+  await page.getByRole('button', { name: 'Лента', exact: true }).click()
+  await expect(slider).toHaveValue('1.1')
+})
+
+test('Увеличенное колесо целиком помещается на сцене и на экране телефона', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('./#mode=wheel')
+  const wheel = page.locator('.wheel')
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    const bounds = await wheel.evaluate((el) => {
+      const stage = el.parentElement!
+
+      const box = el.getBoundingClientRect()
+      const frame = stage.getBoundingClientRect()
+      return {
+        width: box.width,
+        height: box.height,
+        left: box.left,
+        right: box.right,
+        fits: box.top > frame.top + 12 && box.bottom < frame.bottom,
+      }
+    })
+    if (width === 1280) {
+      // At this viewport the previous diameter was a 152px card × 1.38 plus 26px.
+      expect(bounds.width).toBeCloseTo((152 * 1.38 + 26) * 1.5, 0)
+    } else {
+      expect(bounds.width).toBeGreaterThan(width * 0.75)
+    }
+    expect(bounds.height).toBe(bounds.width)
+    expect(bounds.left).toBeGreaterThanOrEqual(0)
+    expect(bounds.right).toBeLessThanOrEqual(width)
+    expect(bounds.fits).toBe(true)
+  }
+})
