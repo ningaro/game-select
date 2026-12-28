@@ -54,7 +54,7 @@ for (const mode of ['Лента', 'Колесо', 'Карты']) {
       await expect(page.locator('.result a')).toBeVisible({ timeout: 8000 })
       const first = await page.locator('.result a').textContent()
       expect(['Portal 2', 'Stardew Valley']).toContain(first)
-      await expect(page.locator('.inactive')).toHaveCount(once ? 1 : 0)
+      await expect(page.locator('ul li')).toHaveCount(once ? 1 : 2)
       const shared = page.url()
       await page.goto('./')
       await page.goto(shared)
@@ -63,17 +63,16 @@ for (const mode of ['Лента', 'Колесо', 'Карты']) {
         'true',
       )
       await expect(page.locator('.result a')).toHaveText(first!)
-      await expect(page.locator('.inactive')).toHaveCount(once ? 1 : 0)
+      await expect(page.locator('ul li')).toHaveCount(once ? 1 : 2)
       await draw.click()
       await expect(page.locator('.result a')).toBeVisible({ timeout: 8000 })
       if (once) {
         await expect(page.locator('.result a')).not.toHaveText(first!)
-        await expect(page.locator('.inactive')).toHaveCount(2)
+        await expect(page.locator('ul li')).toHaveCount(0)
         await draw.click()
-        await expect(page.locator('.inactive')).toHaveCount(0)
+        await expect(page.locator('ul li')).toHaveCount(2)
         await expect(page.locator('.result a')).toHaveCount(0)
       } else {
-        await expect(page.locator('.inactive')).toHaveCount(0)
         await expect(page.locator('ul li')).toHaveCount(2)
       }
     })
@@ -118,13 +117,13 @@ test('Изменение правила сбрасывает выбывшие и
 }) => {
   await page.setViewportSize({ width: 320, height: 680 })
   await page.goto('./#games=400,620&rule=once&winner=400')
-  await expect(page.locator('.inactive')).toHaveCount(1)
+  await expect(page.locator('ul li')).toHaveCount(1)
   await page.locator('.modes button').last().click()
   await expect(page.locator('.result a')).toHaveText('Portal')
-  await expect(page.locator('.inactive')).toHaveCount(1)
+  await expect(page.locator('ul li')).toHaveCount(1)
   await page.getByRole('combobox').selectOption({ index: 0 })
   await expect(page.locator('.result a')).toHaveCount(0)
-  await expect(page.locator('.inactive')).toHaveCount(0)
+  await expect(page.locator('ul li')).toHaveCount(2)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
 })
 
@@ -249,4 +248,31 @@ test('Увеличенное колесо целиком помещается н
     expect(bounds.right).toBeLessThanOrEqual(width)
     expect(bounds.fits).toBe(true)
   }
+})
+
+test('Без повторов показывает только текущий результат и оставшиеся игры', async ({ page }) => {
+  await page.goto('./#games=620,413150,400,361420&rule=once&out=413150,620&winner=620')
+  const rows = page.locator('ul li')
+  await expect(page.locator('.result a')).toHaveText('Portal 2')
+
+  const stage = page.locator('.stage')
+  const covers = stage.locator('img[src*="/apps/"]')
+  await expect(covers).toHaveCount(3)
+  await expect(rows).toHaveText(['Portal', 'ASTRONEER'])
+  await expect(stage.locator('img[src*="/apps/413150/"]')).toHaveCount(0)
+  await expect(stage.locator('img[src*="/apps/620/"]')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Колесо', exact: true }).click()
+  await expect(covers).toHaveCount(3)
+  await expect(stage.locator('img[src*="/apps/413150/"]')).toHaveCount(0)
+
+  await page.getByRole('slider').press('Home')
+  await page.locator('.primary').click()
+  await expect(stage.locator('img[src*="/apps/620/"]')).toHaveCount(0)
+  await expect(rows).toHaveCount(1)
+  await page.reload()
+  await expect(rows).toHaveCount(1)
+  await expect(stage.locator('img[src*="/apps/620/"]')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Вернуть все' }).click()
+  await expect(rows).toHaveText(['Portal 2', 'Stardew Valley', 'Portal', 'ASTRONEER'])
+  await expect(covers).toHaveCount(4)
 })

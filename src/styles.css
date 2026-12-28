@@ -653,15 +653,6 @@ li a svg {
   margin-left: 6px;
   color: #a49abb;
 }
-.inactive img,
-.inactive a {
-  opacity: 0.48;
-  filter: grayscale(0.7);
-}
-li small {
-  font-weight: 650;
-  color: #d0bbfb;
-}
 .icon {
   color: #a7a3be;
   padding: 7px;
@@ -888,9 +879,6 @@ dialog p {
   li > .missing {
     width: 70px;
     height: 34px;
-  }
-  li small {
-    font-size: 11px;
   }
 }
 @media (max-width: 380px) {

@@ -77,11 +77,11 @@ function Reel({ games, target, rolling, duration, onFinish }: StageProps) {
     0,
     games.findIndex((g) => g.id === target),
   )
-  const slots = rolling ? turns + 5 : 5
+  const slots = rolling ? turns + 5 : Math.min(games.length || 5, 5)
   return (
     <div className="reel">
       {Array.from({ length: slots }, (_, i) => {
-        const offset = i - slots + 3
+        const offset = rolling ? i - turns - 2 : i - Math.floor(slots / 2)
         const game = games.length
           ? games[(((index + offset) % games.length) + games.length) % games.length]
           : undefined

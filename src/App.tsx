@@ -142,7 +142,12 @@ export default function App() {
   const { games, retry } = useGames(session.games)
   const { mode, eliminate, out, winner } = session
   const active = games.filter((game) => !out.includes(game.id))
-  const selected = games.find((game) => game.id === winner)
+  const selected = draw ? undefined : games.find((game) => game.id === winner)
+  // Keep the last draw under the pointer until the next round starts.
+  const stageGames =
+    eliminate && selected
+      ? games.filter((game) => game === selected || !out.includes(game.id))
+      : active
   const exhausted = games.length > 0 && active.length === 0
 
   const busy = !!draw
@@ -257,13 +262,13 @@ export default function App() {
         <Stage
           mode={mode}
           duration={mode === 'cards' ? cardDuration : session.duration}
-          games={selected && !busy ? games : active}
+          games={stageGames}
           rolling={busy}
           target={draw ?? winner}
           onFinish={finish}
         />
         <div role="status" className="result">
-          {selected && !busy && (
+          {selected && (
             <motion.a
               key={selected.id}
               initial={{ opacity: 0, y: reduced ? 0 : 8 }}
@@ -381,10 +386,10 @@ export default function App() {
             </button>
           </form>
           {notice && <p role="alert">{notice}</p>}
-          {games.length > 0 && (
+          {active.length > 0 && (
             <ul>
-              {games.map((game) => (
-                <li key={game.id} className={out.includes(game.id) ? 'inactive' : ''}>
+              {active.map((game) => (
+                <li key={game.id}>
                   <Artwork key={game.header} game={game} small />
                   <div>
                     <a
@@ -403,7 +408,6 @@ export default function App() {
                     )}
                   </div>
                   {game.status === 'loading' && <LoaderCircle className="spin" />}
-                  {out.includes(game.id) && <small>Выбыла</small>}
                   <button
                     disabled={busy}
                     className="icon"
