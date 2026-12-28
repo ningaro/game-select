@@ -79,9 +79,174 @@ for (const mode of ['Лента', 'Колесо', 'Карты']) {
   }
 }
 
+test('Большой список загружается до повторов сетевой ошибки и сбоя сервиса', async ({ page }) => {
+  const ids = [
+    '1623730',
+    '4279630',
+    '5275590',
+    '1677110',
+    '1203620',
+    '361420',
+    '1172620',
+    '5734740',
+  ]
+  const requests: string[] = []
+  await page.route('**/v1/info/*', (route) => {
+    const id = route.request().url().split('/').pop()!
+    requests.push(id)
+    if (id === ids[0]) {
+      const attempts = requests.filter((value) => value === id).length
+      if (attempts === 1) return route.abort()
+      if (attempts === 2) return route.fulfill({ status: 503 })
+    }
+    return route.fulfill({ json: { data: { [id]: { common: { name: 'Игра ' + id } } } } })
+  })
+  await page.goto('./#games=' + ids.join(','))
+  await expect(page.locator('ul li a')).toHaveText(
+    ids.map((id) => 'Игра ' + id),
+    { timeout: 10000 },
+  )
+  expect(requests.slice(0, 8).sort()).toEqual([...ids].sort())
+  expect(requests.slice(8)).toEqual([ids[0], ids[0]])
+})
+
+test('После тайм-аута игра загружается автоматически даже без доступа к хранилищу', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'localStorage', {
+      get() {
+        throw new DOMException('Storage disabled', 'SecurityError')
+      },
+    })
+  })
+  await page.route('**/v1/info/400', () => {}, { times: 1 })
+  await page.goto('./#games=400,620')
+  await expect(page.locator('ul li a')).toHaveText(['Steam №400', 'Portal 2'])
+  await expect(page.locator('ul li a')).toHaveText(['Portal', 'Portal 2'], { timeout: 18000 })
+})
+
+test('Удаление игры отменяет её отложенный повтор', async ({ page }) => {
+  await page.clock.install()
+  let requests = 0
+  await page.route('**/v1/info/400', (route) => {
+    requests++
+    return route.fulfill({ status: 503 })
+  })
+  const failure = page.waitForEvent('requestfinished', (request) =>
+    request.url().endsWith('/info/400'),
+  )
+  await page.goto('./#games=400,620')
+  await failure
+  await page.getByRole('button', { name: 'Удалить Steam №400' }).click()
+  await expect(page.locator('ul li a')).toHaveText('Portal 2')
+  await page.clock.fastForward(5000)
+  await page.reload()
+  await expect(page.locator('ul li a')).toHaveText('Portal 2')
+  expect(requests).toBe(1)
+})
+
+test('После двух повторов доступна ручная загрузка, ошибки не попадают в кэш', async ({ page }) => {
+  let attempts = 0
+  await page.route(
+    '**/v1/info/400',
+    (route) => {
+      attempts++
+      return route.fulfill({ status: 503 })
+    },
+    { times: 3 },
+  )
+  await page.goto('./#games=400')
+  await expect(page.locator('.retry')).toBeVisible({ timeout: 10000 })
+  expect(attempts).toBe(3)
+  await page.locator('.retry').click()
+  await expect(page.locator('ul li a')).toHaveText('Portal')
+  await page.reload()
+  await expect(page.locator('ul li a')).toHaveText('Portal')
+})
+
+test('При ответе 429 игра ждёт Retry-After, остальные игры загружаются сразу', async ({ page }) => {
+  const times: number[] = []
+  await page.route('**/v1/info/400', (route) => {
+    times.push(Date.now())
+    if (times.length > 1) return route.fallback()
+    return route.fulfill({
+      status: 429,
+      headers: { 'Retry-After': '2', 'Access-Control-Expose-Headers': 'Retry-After' },
+    })
+  })
+  await page.goto('./#games=400,620')
+  await expect(page.locator('ul li a').last()).toHaveText('Portal 2')
+  await expect(page.locator('ul li a').first()).toHaveText('Portal')
+  expect(times[1] - times[0]).toBeGreaterThanOrEqual(1950)
+})
+
+test('Кэш работает между списками до границы 30 дней, затем карточка обновляется в фоне', async ({
+  page,
+}) => {
+  const start = Date.UTC(2026, 0, 1)
+  const expiry = start + 30 * 24 * 60 * 60 * 1000
+  await page.clock.setFixedTime(start)
+  let requests = 0
+  let release!: () => void
+  const pause = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/v1/info/400', async (route) => {
+    requests++
+    if (requests > 1) await pause
+    const common = {
+      name: requests === 1 ? 'Portal' : 'Portal (обновлено)',
+      header_image: { english: 'abc/banner.jpg' },
+    }
+    await route.fulfill({ json: { data: { '400': { common } } } })
+  })
+  await page.goto('./#games=400')
+  const portal = page.locator('ul li').last()
+  await expect(portal.locator('a')).toHaveText('Portal')
+  await page.clock.setFixedTime(expiry - 1)
+  await page.goto('./')
+  await page.goto('./#games=620,400')
+  await expect(page.locator('ul li a')).toHaveText(['Portal 2', 'Portal'])
+  await expect(portal.locator('img')).toHaveAttribute('src', /400\/abc\/banner.jpg$/)
+  expect(requests).toBe(1)
+  await page.clock.setFixedTime(expiry)
+  await page.reload()
+  await expect.poll(() => requests).toBe(2)
+  await expect(portal.locator('a')).toHaveText('Portal')
+  await expect(portal.locator('.spin')).toHaveCount(0)
+  release()
+  await expect(portal.locator('a')).toHaveText('Portal (обновлено)')
+  await page.reload()
+  await expect(portal.locator('a')).toHaveText('Portal (обновлено)')
+  expect(requests).toBe(2)
+})
+
+test('При сбое обновления старая карточка остаётся доступной до следующего открытия', async ({
+  page,
+}) => {
+  await page.goto('./#games=400')
+  await expect(page.locator('ul li a')).toHaveText('Portal')
+  await page.clock.setFixedTime(Date.now() + 31 * 86400000)
+  let failures = 0
+  await page.route(
+    '**/v1/info/400',
+    (route) => {
+      failures++
+      return route.abort()
+    },
+    { times: 3 },
+  )
+  await page.reload()
+  await expect.poll(() => failures, { timeout: 10000 }).toBe(3)
+  await expect(page.locator('ul li')).toHaveText('Portal')
+  await page.reload()
+  await expect(page.locator('ul li a')).toHaveText('Portal')
+})
+
 test('Сбой API, повторная загрузка, одна игра и сокращение движения', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  await page.route('**/v1/info/400', (route) => route.abort(), { times: 1 })
+  await page.route('**/v1/info/400', (route) => route.fulfill({ status: 404 }), { times: 1 })
   await page.goto('./#games=400,400,abc&winner=999&out=999&mode=unknown')
   await expect(page.locator('ul li')).toHaveCount(1)
   await expect(page.locator('.result a')).toHaveCount(0)
