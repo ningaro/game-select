@@ -343,11 +343,11 @@ test('SteamDB и Steam используют общий номер игры, по
 })
 
 for (const mode of ['Лента', 'Колесо']) {
-  test(mode + ' по умолчанию работает 8,4 секунды', async ({ page }) => {
+  test(mode + ' по умолчанию работает 8,5 секунды', async ({ page }) => {
     await page.goto('./#games=620,400')
     await page.getByRole('button', { name: mode, exact: true }).click()
     const slider = page.getByRole('slider')
-    await expect(slider).toHaveValue('8.4')
+    await expect(slider).toHaveValue('8.5')
     const draw = page.locator('.primary')
     await draw.click()
     const start = Date.now()
@@ -358,20 +358,30 @@ for (const mode of ['Лента', 'Колесо']) {
   })
 }
 
+test('Ползунок округляет длительность из старой ссылки до ближайших полсекунды', async ({
+  page,
+}) => {
+  await page.goto('./#games=620&duration=8.4')
+  const slider = page.getByRole('slider')
+  await expect(slider).toHaveAttribute('aria-valuetext', '8,5 с')
+  await slider.press('ArrowLeft')
+  await expect(slider).toHaveValue('8')
+})
+
 test('Длительность восстанавливается из ссылки для ленты и колеса и не меняет карты', async ({
   page,
 }) => {
   await page.goto('./#games=620&duration=999')
   const slider = page.getByRole('slider')
-  await expect(slider).toHaveValue('8.4')
+  await expect(slider).toHaveValue('8.5')
   await slider.press('End')
   await expect(slider).toHaveValue('15')
   await slider.press('Home')
   await slider.press('ArrowRight')
   await page.getByRole('button', { name: 'Колесо', exact: true }).click()
-  await expect(page).toHaveURL(/duration=1\.1/)
+  await expect(page).toHaveURL(/duration=1\.5/)
   await page.reload()
-  await expect(slider).toHaveValue('1.1')
+  await expect(slider).toHaveValue('1.5')
   await page.getByRole('button', { name: 'Карты', exact: true }).click()
   await expect(slider).toHaveCount(0)
   const draw = page.locator('.primary')
@@ -380,7 +390,7 @@ test('Длительность восстанавливается из ссыл�
   await expect(page.locator('.result a')).toBeVisible()
   expect(Date.now() - start).toBeGreaterThan(2500)
   await page.getByRole('button', { name: 'Лента', exact: true }).click()
-  await expect(slider).toHaveValue('1.1')
+  await expect(slider).toHaveValue('1.5')
 })
 
 test('Увеличенное колесо целиком помещается на сцене и на экране телефона', async ({ page }) => {

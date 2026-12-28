@@ -10,14 +10,14 @@ export interface Session {
 
 export const limit = 100
 export const cardDuration = 2.8
-export const spinDuration = { min: 1, max: 15, step: 0.1, default: 8.4 }
+export const spinDuration = { min: 1, max: 15, step: 0.5, default: 8.5 }
 
 function readDuration(value: string | null) {
   const seconds = Number(value)
   if (seconds < spinDuration.min || seconds > spinDuration.max || !Number.isFinite(seconds)) {
     return spinDuration.default
   }
-  return Number(seconds.toFixed(1))
+  return Math.round(seconds / spinDuration.step) * spinDuration.step
 }
 
 function readIds(value: string | null) {
